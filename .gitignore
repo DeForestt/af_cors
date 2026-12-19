@@ -1,0 +1,9 @@
+/bin/
+/.cache/
+/.aflat/
+
+.env
+.env.*
+!.env.example
+core
+core.*

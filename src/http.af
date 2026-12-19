@@ -1,0 +1,205 @@
+.needs <std>
+
+import Server from "HTTP/Server";
+import OPTIONS from "HTTP/AsyncEndpoints";
+import AsyncEndpoint from "HTTP/Endpoint";
+import HTTPMethod, HTTPMessage, HTTPResponse from "HTTP";
+import result from "Utils/result";
+import {accept} from "Utils/result" under res;
+import uni_string from "uni_string";
+import vector from "Collections/Vector";
+import unordered_map from "Collections/unordered_map";
+import {len, str_comp} from "strings" under strings;
+
+// ---------------------------------------------------------------------------
+// CORS middleware for AFlat async servers (af_cors).
+//
+// Tag an endpoint cors.PUBLIC() and two things happen:
+//   1. the afterMeta hook stamps Access-Control-Allow-Origin: * on
+//      that endpoint's responses (simple requests), and
+//   2. hooks(server) registers ONE async OPTIONS catch-all (/:*)
+//      on the server, so browser preflight is answered without any
+//      hand-written OPTIONS endpoint in user code.
+//
+// The catch-all handler decides per request, at request time (the
+// endpoint table may still be empty when hooks() runs, depending
+// on member declaration order): it scans server.asyncEndpoints for
+// endpoints matching the request path, and grants preflight only
+// when an endpoint matching BOTH the path and the
+// Access-Control-Request-Method carries the PUBLIC tag. Path alone
+// is not enough: GET /api/packages can be public while
+// POST /api/packages is an authenticated write, and a POST
+// preflight to that path must get no grant.
+//
+// The catch-all itself is untagged, so the afterMeta stamp never
+// lands on its responses; the handler sets CORS headers itself,
+// only on a grant.
+//
+// A user-registered specific OPTIONS endpoint still wins when it
+// was registered before the catch-all: dispatch is
+// registration-order first-match. Declare the cors member AFTER
+// the endpoint members (see the README's ordering rules) so the
+// catch-all registers last. There is deliberately no delegation
+// fallback for the opposite order: a delegated endpoint would run
+// with the catch-all's empty metadata, silently bypassing
+// metadata-gated middleware such as an AUTH tag.
+// ---------------------------------------------------------------------------
+
+private const adr PUBLIC_TAG = "__cors_public_hook";
+
+export fn PUBLIC() -> uni_string { return new uni_string(PUBLIC_TAG); };
+
+private fn hasTag(const vector::<uni_string> metadata, const adr tag) -> bool {
+    const i32 tagLength = strings.len(tag);
+    for mutable usize i = 0; i < metadata.count(); i = i + 1 {
+        const uni_string value = metadata.get(i).expect("endpoint metadata index invalid");
+        if value.len() == tagLength {
+            if strings.str_comp(value.cstr(), tag) == 1 return true;
+        };
+    };
+    return false;
+};
+
+// Own method naming: stdlib methodToString has no PATCH branch and
+// renders PATCH as UNKNOWN, which would corrupt Allow synthesis.
+private fn methodName(const HTTPMethod method) -> uni_string {
+    if method == HTTPMethod.GET return new uni_string("GET");
+    if method == HTTPMethod.POST return new uni_string("POST");
+    if method == HTTPMethod.PUT return new uni_string("PUT");
+    if method == HTTPMethod.DELETE return new uni_string("DELETE");
+    if method == HTTPMethod.HEAD return new uni_string("HEAD");
+    if method == HTTPMethod.OPTIONS return new uni_string("OPTIONS");
+    if method == HTTPMethod.TRACE return new uni_string("TRACE");
+    if method == HTTPMethod.CONNECT return new uni_string("CONNECT");
+    if method == HTTPMethod.PATCH return new uni_string("PATCH");
+    return new uni_string("UNKNOWN");
+};
+
+// The catch-all this module registers; excluded from its own scans
+// so an unknown path does not "match" merely because we exist.
+private fn isCatchAll(const AsyncEndpoint endpoint) -> bool {
+    if endpoint.method != HTTPMethod.OPTIONS return false;
+    return endpoint.path == `/:*`;
+};
+
+private fn listContains(const vector::<uni_string> list, const uni_string value) -> bool {
+    for mutable usize i = 0; i < list.count(); i = i + 1 {
+        const uni_string item = list.get(i).expect("method list index invalid");
+        if item == value return true;
+    };
+    return false;
+};
+
+private fn joinMethods(const vector::<uni_string> list) -> uni_string {
+    const let joined = new uni_string("");
+    for mutable usize i = 0; i < list.count(); i = i + 1 {
+        const uni_string item = list.get(i).expect("method list index invalid");
+        if i > 0 joined.append_raw(", ");
+        joined.append(item);
+    };
+    return joined;
+};
+
+// Distinct methods registered on this path, in registration order.
+// When publicOnly, only PUBLIC-tagged endpoints count. The
+// catch-all is excluded; callers add OPTIONS themselves when the
+// path exists at all.
+private fn methodsOnPath(const Server server, const HTTPMessage message, const bool publicOnly) -> vector::<uni_string> {
+    const let methods = new vector::<uni_string>();
+    for mutable usize i = 0; i < server.asyncEndpoints.count(); i = i + 1 {
+        const let ref = server.asyncEndpoints.get(i).expect("endpoint count corrupted");
+        const let endpoint = ref.get();
+        if isCatchAll(endpoint) continue;
+        if server.routeMatch(endpoint.path, message) < 0 continue;
+        if publicOnly {
+            if !hasTag(endpoint.metadata, PUBLIC_TAG) continue;
+        };
+        const uni_string name = methodName(endpoint.method);
+        if !listContains(methods, name) methods.push_back($name);
+    };
+    return methods;
+};
+
+
+async fn preflight(const Server server, const HTTPMessage message, const uni_string _path) -> result::<HTTPResponse> {
+    
+    const let origin = message.getHeader("Origin");
+    const let requested = message.getHeader("Access-Control-Request-Method");
+    const let allMethods = methodsOnPath(server, message, false);
+
+    if origin.isSome() {
+        if requested.isSome() {
+            // Preflight. Grant only if the requested method itself
+            // is PUBLIC on this path — never on path alone.
+            const uni_string requestedMethod = requested.expect("request method vanished");
+            const let publicMethods = methodsOnPath(server, message, true);
+            if listContains(publicMethods, requestedMethod) {
+                const let response = new HTTPResponse("", "204", "No Content");
+                response.addHeader("Access-Control-Allow-Origin", "*");
+                const uni_string allowMethods = joinMethods(publicMethods);
+                response.addHeader("Access-Control-Allow-Methods", allowMethods.cstr());
+                const let requestedHeaders = message.getHeader("Access-Control-Request-Headers");
+                if requestedHeaders.isSome() {
+                    const uni_string headers = requestedHeaders.expect("request headers vanished");
+                    response.addHeader("Access-Control-Allow-Headers", headers.cstr());
+                };
+                response.addHeader("Access-Control-Max-Age", "86400");
+                response.addHeader("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers");
+                return res.accept::<HTTPResponse>($response);
+            };
+            if allMethods.count() == 0 {
+                const uni_string text = `Endpoint: [OPTIONS] {message.endpoint} not implemented`;
+                return res.accept::<HTTPResponse>(new HTTPResponse(text.cstr(), "501", "Not Implemented"));
+            };
+            // Path exists but the requested method is not public:
+            // answer without any CORS grant; the browser blocks.
+            const let denied = new HTTPResponse("", "204", "No Content");
+            denied.addHeader("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers");
+            return res.accept::<HTTPResponse>($denied);
+        };
+    };
+
+    // Not a preflight: synthesize Allow from the path's methods.
+    if allMethods.count() == 0 {
+        const uni_string text = `Endpoint: [OPTIONS] {message.endpoint} not implemented`;
+        return res.accept::<HTTPResponse>(new HTTPResponse(text.cstr(), "501", "Not Implemented"));
+    };
+    if !listContains(allMethods, new uni_string("OPTIONS")) {
+        allMethods.push_back(new uni_string("OPTIONS"));
+    };
+    const let response = new HTTPResponse("", "204", "No Content");
+    const uni_string allow = joinMethods(allMethods);
+    response.addHeader("Allow", allow.cstr());
+    return res.accept::<HTTPResponse>($response);
+};
+
+export fn after(const Server server, const HTTPMessage message, const HTTPResponse response, const vector::<uni_string> metadata) -> loan HTTPResponse {
+    if hasTag(metadata, PUBLIC_TAG) response.addHeader("Access-Control-Allow-Origin", "*");
+    return response;
+};
+
+// Registration entry point. The annotated member in the Server
+// class passes the server explicitly:
+//
+//     fn cors() -> unordered_map::<adr, adr> : Middleware {
+//         return cors.hooks(my);
+//     };
+//
+// (`my` is the Server subclass instance. A Server parameter on the
+// annotated member compiles but is not actually passed — it
+// segfaults; see NOTES.md.)
+export fn hooks(const Server server) -> unordered_map::<adr, adr> {
+    if server != NULL {
+        mutable bool alreadyRegistered = false;
+        for mutable usize i = 0; i < server.asyncEndpoints.count(); i = i + 1 {
+            const let ref = server.asyncEndpoints.get(i).expect("endpoint count corrupted");
+            if isCatchAll(ref.get()) alreadyRegistered = true;
+        };
+        if !alreadyRegistered {
+            const let __preflight = new OPTIONS(preflight, server, "/:*");
+        };
+    };
+    const let map = new unordered_map::<adr, adr>();
+    map.set("afterMeta", after);
+    return map;
+};

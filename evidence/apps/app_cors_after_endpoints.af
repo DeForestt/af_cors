@@ -1,0 +1,128 @@
+.needs <std>
+.needs <server>
+.needs <Async.gs>
+import Server from "HTTP/Server" under server;
+import GET, POST, OPTIONS from "HTTP/AsyncEndpoints";
+import Middleware from "HTTP/Middleware";
+import HTTPMessage, HTTPResponse from "HTTP";
+import uni_string from "uni_string";
+import vector from "Collections/Vector";
+import unordered_map from "Collections/unordered_map";
+import option from "Utils/option";
+import result from "Utils/result";
+import {Some, None} from "Utils/option" under opt;
+import {accept} from "Utils/result" under res;
+import {hooks, PUBLIC} from "./Cors" under cors;
+
+// Prototype app, variant E: auth member, then endpoint members, then the
+// cors member. Middleware chain order among middleware members
+// is preserved (auth -> cors -> cache in the registry), while
+// the catch-all registers after every user endpoint, so a
+// specific OPTIONS wins by dispatch order with no delegation.
+//
+// Route table mirrors the registry's shape:
+//   GET  /api/packages     PUBLIC
+//   POST /api/packages     AUTH, untagged (authenticated write)
+//   GET  /api/packages/:*  PUBLIC
+//   POST /api/packages/:*  AUTH, untagged
+//   POST /api/keys         AUTH, untagged (untagged-only path)
+//   GET  /api/docs         PUBLIC
+//   OPTIONS /api/docs      user-registered specific endpoint
+//   GET  /health           untagged
+
+fn hasAuthTag(const vector::<uni_string> metadata) -> bool {
+    for mutable usize i = 0; i < metadata.count(); i = i + 1 {
+        const uni_string value = metadata.get(i).expect("metadata index invalid");
+        if value == `AUTH` return true;
+    };
+    return false;
+};
+
+// Stand-in for the registry's apiKeyGate: metadata-gated, so it
+// short-circuits AUTH-tagged endpoints without a credential and
+// ignores everything else — including the untagged CORS catch-all.
+fn authBefore(const server.Server srv, const HTTPMessage message, const vector::<uni_string> metadata) -> option::<result::<HTTPResponse>> {
+    if hasAuthTag(metadata) {
+        if message.getHeader("Authorization").isNone() {
+            return opt.Some::<result::<HTTPResponse>>(res.accept::<HTTPResponse>(new HTTPResponse("unauthorized", "401", "Unauthorized")));
+        };
+    };
+    return opt.None::<result::<HTTPResponse>>();
+};
+
+fn authAfter(const server.Server srv, const HTTPMessage message, const HTTPResponse response, const vector::<uni_string> metadata) -> loan HTTPResponse {
+    response.addHeader("X-Auth-After", "yes");
+    return response;
+};
+
+fn authHooks(const server.Server srv) -> unordered_map::<adr, adr> {
+    const let map = new unordered_map::<adr, adr>();
+    map.set("beforeMetaResult", authBefore);
+    map.set("afterMeta", authAfter);
+    return map;
+};
+
+class App signs server.Server {
+    fn apiKeyGate() -> unordered_map::<adr, adr> : Middleware {
+        return authHooks(my);
+    };
+
+    async fn list_packages() -> HTTPResponse! : GET("/api/packages", [cors.PUBLIC()]) {
+        const let resp = new HTTPResponse("[]", "200", "OK");
+        resp.addHeader("Content-Type", "application/json");
+        return res.accept($resp);
+    };
+
+    async fn create_package() -> HTTPResponse! : POST("/api/packages", [`AUTH`]) {
+        const let resp = new HTTPResponse("{}", "201", "Created");
+        return res.accept($resp);
+    };
+
+    async fn get_package() -> HTTPResponse! : GET("/api/packages/:*", [cors.PUBLIC()]) {
+        const let resp = new HTTPResponse("{}", "200", "OK");
+        resp.addHeader("Content-Type", "application/json");
+        return res.accept($resp);
+    };
+
+    async fn publish_version() -> HTTPResponse! : POST("/api/packages/:*", [`AUTH`]) {
+        const let resp = new HTTPResponse("{}", "201", "Created");
+        return res.accept($resp);
+    };
+
+    async fn create_api_key() -> HTTPResponse! : POST("/api/keys", [`AUTH`]) {
+        const let resp = new HTTPResponse("{}", "201", "Created");
+        return res.accept($resp);
+    };
+
+    async fn docs() -> HTTPResponse! : GET("/api/docs", [cors.PUBLIC()]) {
+        const let resp = new HTTPResponse("docs", "200", "OK");
+        return res.accept($resp);
+    };
+
+    async fn docs_options() -> HTTPResponse! : OPTIONS("/api/docs") {
+        const let resp = new HTTPResponse("user options", "200", "OK");
+        resp.addHeader("X-User-Options", "yes");
+        return res.accept($resp);
+    };
+
+    async fn health() -> HTTPResponse! : GET("/health") {
+        const let resp = new HTTPResponse("ok", "200", "OK");
+        return res.accept($resp);
+    };
+
+    fn cors() -> unordered_map::<adr, adr> : Middleware {
+        return cors.hooks(my);
+    };
+
+    fn init() {
+        return my;
+    };
+};
+
+fn main() -> i32 {
+    const let app = new App();
+    app.port = 18096;
+    app.setMaxConnections(64);
+    run app.listenAsync();
+    return 0;
+};

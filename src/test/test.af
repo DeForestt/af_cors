@@ -1,0 +1,37 @@
+.needs <std>
+.needs <test>
+
+import {describe, it, assertTrue, summary} from "ATest" under test;
+import HTTPMessage, HTTPResponse from "HTTP";
+import uni_string from "uni_string";
+import vector from "Collections/Vector";
+import {hooks, after, PUBLIC} from "../http" under cors;
+
+fn main() -> i32 {
+    test.describe("CORS middleware", fn () {
+        test.it("stamps Access-Control-Allow-Origin on PUBLIC-tagged responses only", fn () {
+            const let map = cors.hooks(NULL);
+            test.assertTrue(map.get("afterMeta").isSome());
+
+            const let raw = `GET /api/packages HTTP/1.1\r\n\r\n`;
+            const let message = new HTTPMessage(raw, true);
+
+            const vector::<uni_string> tagged = [cors.PUBLIC()];
+            const let public_response = new HTTPResponse("[]", "200", "OK");
+            cors.after(NULL, message, public_response, tagged);
+            const let stamped = public_response.getHeader("Access-Control-Allow-Origin").expect("PUBLIC response must carry the CORS header");
+            test.assertTrue(stamped == `*`);
+
+            const vector::<uni_string> untagged = [];
+            const let write_response = new HTTPResponse("{}", "201", "Created");
+            cors.after(NULL, message, write_response, untagged);
+            test.assertTrue(write_response.getHeader("Access-Control-Allow-Origin").isNone());
+        });
+
+        test.it("PUBLIC() mints one stable tag", fn () {
+            test.assertTrue(cors.PUBLIC() == cors.PUBLIC());
+        });
+    });
+    test.summary();
+    return 0;
+};
