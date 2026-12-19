@@ -5,7 +5,7 @@ import {describe, it, assertTrue, summary} from "ATest" under test;
 import HTTPMessage, HTTPResponse from "HTTP";
 import uni_string from "uni_string";
 import vector from "Collections/Vector";
-import {hooks, after, PUBLIC} from "../http" under cors;
+import {hooks, after, PUBLIC} from "../cors" under cors;
 
 fn main() -> i32 {
     test.describe("CORS middleware", fn () {

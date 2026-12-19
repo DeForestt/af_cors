@@ -3,7 +3,7 @@
 CORS middleware for AFlat HTTP servers. Tag the routes a browser may call cross-origin with `cors.PUBLIC()` and two things happen: those routes' responses carry `Access-Control-Allow-Origin: *` (simple requests), and the middleware registers its own `OPTIONS` catch-all on the server so browser preflight is answered too — no hand-written OPTIONS endpoints in your code.
 
 ```aflat
-import {hooks, PUBLIC} from "af_cors/http" under cors;
+import {hooks, PUBLIC} from "af_cors/cors" under cors;
 
 // On the server class (see "Declaration order matters" below):
 fn cors() -> unordered_map::<adr, adr> : Middleware {
